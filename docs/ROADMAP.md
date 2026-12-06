@@ -55,3 +55,7 @@ Atamalar önerilir; Opus `CLAUDE.md` karar ağacına göre değiştirebilir. �
 - [x] **T-029** `helper` — Yardım modal içeriği
 - [x] **T-030** `rust-coder` — Özet cilası: 5 motor, Etkinlik paneli
 - [x] **T-031** `helper` — yardım çip genişliği, ölü kod, README ekran görüntüleri
+
+## Faz 8 — v0.1.0 yayını
+- [x] CHANGELOG, sürüm notları (`docs/release-notes-v0.1.0.md`), AUR `arctop` ve `arctop-git` PKGBUILD + `.SRCINFO` (`packaging/aur/`)
+- [ ] **Kullanıcı:** `git push origin main v0.1.0`, GitHub release, AUR push (komutlar yayın raporunda)

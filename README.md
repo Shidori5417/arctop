@@ -141,7 +141,14 @@ cargo build --release
 ./target/release/arctop
 ```
 
-AUR paketi (`packaging/aur/PKGBUILD`) yakında yayınlanacak.
+Arch Linux (AUR):
+
+```bash
+yay -S arctop        # kararlı sürüm
+yay -S arctop-git    # geliştirme sürümü
+```
+
+PKGBUILD dosyaları `packaging/aur/` altındadır. Sürüm notları: [CHANGELOG](CHANGELOG.md).
 
 **Gereksinimler:**
 - Linux 6.8 veya üzeri
