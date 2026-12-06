@@ -1,10 +1,10 @@
 # Read by github.com/Shidori5417 (profile README) and the portfolio site.
 # Edit when the project's state changes; no need to touch it otherwise.
-# status: active | prototype | released | maintenance | paused | archived
-status: active
+# status: released | prototype | released | maintenance | paused | archived
+status: released
 focus:
-  en: "TUI v2 is done; preparing the first release (v0.1)."
-  tr: "TUI v2 tamamlandı; ilk sürüm (v0.1) hazırlanıyor."
+  en: "v0.1.0 is out: the first release of the live Intel Arc GPU monitor."
+  tr: "v0.1.0 yayında: canlı Intel Arc GPU monitörünün ilk sürümü."
 note:
   en: "Primary target is Arc A750 (i915); xe driver and Battlemage support are secondary targets."
   tr: "Birincil hedef Arc A750 (i915); xe sürücüsü ve Battlemage desteği ikincil hedef."
