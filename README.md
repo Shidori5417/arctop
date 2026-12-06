@@ -151,7 +151,7 @@ yay -S arctop-git    # geliştirme sürümü
 PKGBUILD dosyaları `packaging/aur/` altındadır. Sürüm notları: [CHANGELOG](CHANGELOG.md).
 
 **Gereksinimler:**
-- Linux 6.8 veya üzeri
+- Linux 6.x/7.x çekirdeği (CachyOS Linux 7.3 üzerinde test edildi; asgari çekirdek sürümü doğrulanmadı)
 - `i915` veya `xe` sürücüsü ile çalışan bir Intel Arc kart
 - Root gerekmez
 

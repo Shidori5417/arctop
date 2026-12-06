@@ -31,7 +31,7 @@ yay -S arctop-git    # geliştirme sürümü
 
 Hazır binary: bu sürümün Assets bölümünden `arctop-v0.1.0-x86_64-linux.tar.gz` indirilip `sha256` dosyasıyla doğrulanabilir.
 
-**Gereksinimler:** Linux 6.8+, `i915` veya `xe` sürücülü Intel Arc kart.
+**Gereksinimler:** Linux 6.x/7.x (CachyOS Linux 7.3 üzerinde test edildi; asgari çekirdek sürümü doğrulanmadı), `i915` veya `xe` sürücülü Intel Arc kart.
 
 ## Bilinen sınırlamalar
 

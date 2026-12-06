@@ -4,7 +4,7 @@
 Intel Arc kullanıcısının tek komutla GPU'sunun ne yaptığını görmesi: hangi frekansta çalıştığı, ne kadar güç çektiği, hangi motorların meşgul olduğu ve hangi sürecin GPU'yu kullandığı.
 
 ## Platform
-- Linux 6.8+ (CachyOS ile test edilir), `i915` (öncelikli) ve `xe` sürücüleri
+- Linux 6.x/7.x (CachyOS ile test edilir; asgari çekirdek sürümü doğrulanmadı), `i915` (öncelikli) ve `xe` sürücüleri
 - Root gerekmez. PMU için `perf_event_paranoid <= 0` veya `CAP_PERFMON` gerekir; bunlar yoksa fdinfo'ya düşülür
 - **Salt okunur:** sysfs'e hiçbir şey yazılmaz (overclock ve fan kontrolü kapsam dışıdır)
 
