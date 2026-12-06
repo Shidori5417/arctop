@@ -1,18 +1,16 @@
+# Maintainer: Shidori <karacamemo1@gmail.com>
 pkgname=arctop
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Terminal live monitor for Intel Arc GPUs'
 arch=('x86_64')
 url='https://github.com/Shidori5417/arctop'
-license=('MIT' 'Apache-2.0')
-depends=('gcc-libs')
+license=('MIT OR Apache-2.0')
+depends=('glibc' 'gcc-libs')
 makedepends=('cargo')
-# UYARI: Bu kaynak https://github.com/Shidori5417/arctop/archive/v0.1.0.tar.gz adresine bakar.
-# Bu tarball'ı üreten v0.1.0 git tag'i ve release'i henüz yok; tag/release oluşturulmadan
-# makepkg bu PKGBUILD ile başarısız olur (404). Tag yayınlanınca sha256sums'ı gerçek
-# tarball özetiyle değiştirin ve .SRCINFO'yu `makepkg --printsrcinfo > .SRCINFO` ile yeniden üretin.
+# Kaynak: GitHub release tag'inin otomatik tarball'ı (v0.1.0 tag'i yayınlanmış olmalı).
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
-# ilk release sonrası güncellenecek (şu an SKIP; doğrulama için gerçek sha256 gerekir)
+# Tag yayınlandıktan sonra `updpkgsums` ile gerçek özet yazılır (bkz. docs/release-notes-v0.1.0.md).
 sha256sums=('SKIP')
 
 prepare() {
