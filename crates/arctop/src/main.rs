@@ -36,6 +36,9 @@ use crate::record::Recorder;
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let fs = SysFs::real();
+    if cli.list_cards {
+        return run_list_cards(&fs);
+    }
     let dev = select_device(&fs, cli.card)?;
     if cli.once {
         run_once(&fs, &cli, &dev)
@@ -53,6 +56,37 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+/// Tek bir kartı insan ve script dostu tek satır olarak biçimlendirir.
+fn format_card_line(d: &Device) -> String {
+    if d.pci_slot.is_empty() {
+        format!("card {} — {} ({})", d.card, d.name, d.driver)
+    } else {
+        format!(
+            "card {} — {} ({}, {})",
+            d.card, d.name, d.driver, d.pci_slot
+        )
+    }
+}
+
+/// Bulunan Intel GPU'ları satır satır biçimlendirir; kart yoksa hata döner.
+fn format_discovered_cards(fs: &SysFs) -> anyhow::Result<String> {
+    let devices = discover(fs).context("GPU keşfi başarısız")?;
+    if devices.is_empty() {
+        bail!("Intel GPU bulunamadı (/sys/class/drm altında i915/xe kartı yok)");
+    }
+    Ok(devices
+        .iter()
+        .map(format_card_line)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// `--list-cards`: bulunan Intel GPU'ları stdout'a yazar.
+fn run_list_cards(fs: &SysFs) -> anyhow::Result<()> {
+    println!("{}", format_discovered_cards(fs)?);
+    Ok(())
+}
+
 /// `--card N` verilmişse o kartı, yoksa ilk Intel GPU'yu döner.
 /// Kart bulunamazsa anlaşılır hata verir; varsa bulunan kartları listeler.
 fn select_device(fs: &SysFs, card: Option<u32>) -> anyhow::Result<Device> {
@@ -60,7 +94,7 @@ fn select_device(fs: &SysFs, card: Option<u32>) -> anyhow::Result<Device> {
     if let Some(n) = card {
         let list = devices
             .iter()
-            .map(|d| format!("  card {} — {} ({})", d.card, d.name, d.pci_slot))
+            .map(|d| format!("  {}", format_card_line(d)))
             .collect::<Vec<_>>()
             .join("\n");
         return devices.into_iter().find(|d| d.card == n).with_context(|| {
@@ -256,5 +290,20 @@ mod tests {
         let fs = SysFs::with_root("/nonexistent");
         assert!(select_device(&fs, None).is_err());
         assert!(select_device(&fs, Some(0)).is_err());
+    }
+
+    #[test]
+    fn format_discovered_cards_lists_fixture_card() {
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/a750/t0");
+        let out = format_discovered_cards(&SysFs::with_root(fixture)).unwrap();
+        assert!(out.contains("card 1"), "çıktı: {out}");
+        assert!(out.contains("i915"), "çıktı: {out}");
+    }
+
+    #[test]
+    fn format_discovered_cards_fails_without_intel_gpu() {
+        let fs = SysFs::with_root("/nonexistent");
+        assert!(format_discovered_cards(&fs).is_err());
     }
 }
