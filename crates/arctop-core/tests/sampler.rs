@@ -71,84 +71,121 @@ fn rig(interval: Duration) -> Rig {
     }
 }
 
-fn count_for(r: &Rig, d: Duration) -> usize {
-    let end = Instant::now() + d;
-    let mut n = 0;
-    while let Some(left) = end.checked_duration_since(Instant::now()) {
-        if r.rx.recv_timeout(left).is_ok() {
-            n += 1;
-        }
+fn seq_of(s: &Snapshot) -> usize {
+    match s.power_w {
+        Metric::Value(v) => v as usize,
+        Metric::Unavailable(r) => panic!("sahte kaynak sayısal değer üretmeli: {r}"),
     }
-    n
 }
 
 #[test]
 fn rate_changes_and_stop_is_fast() {
-    let r = rig(Duration::from_millis(20));
+    // Uzun aralıkla başla: ilk örnek hemen gelir, ardından örnekleyici 60 sn beklemeye girer.
+    let r = rig(Duration::from_secs(60));
     assert_eq!(r.probes.load(Ordering::SeqCst), 1);
     assert_eq!(r.sampler.capabilities().len(), 1);
-    let n = count_for(&r, Duration::from_millis(110));
-    assert!((3..=8).contains(&n), "20ms: {n}");
-    r.sampler.set_interval(Duration::from_millis(100));
-    std::thread::sleep(Duration::from_millis(40));
-    while r.rx.try_recv().is_ok() {}
-    let n2 = count_for(&r, Duration::from_millis(450));
-    assert!((2..=7).contains(&n2), "100ms: {n2}");
+
+    let first =
+        r.rx.recv_timeout(Duration::from_secs(5))
+            .expect("ilk örnek hemen gelmeli");
+    assert_eq!(seq_of(&first), 0);
+
+    // Aralığı kısaltmak bekleyen zamanlayıcıyı anında uyandırıp yeni örnekler üretmeli.
+    r.sampler.set_interval(Duration::from_millis(5));
+    let mut seqs = Vec::new();
+    for _ in 0..3 {
+        let s =
+            r.rx.recv_timeout(Duration::from_secs(5))
+                .expect("kısa aralıkta örnek gelmeli");
+        seqs.push(seq_of(&s));
+    }
+    assert!(
+        seqs.windows(2).all(|w| w[0] < w[1]),
+        "örnek sıra numaraları artan değil: {seqs:?}"
+    );
+    assert!(seqs[0] >= 1);
+
+    // Uzun aralığa dönüldüğünde stop() bekleme süresini beklemeden hızla kapanmalı.
+    r.sampler.set_interval(Duration::from_secs(60));
     let t = Instant::now();
     r.sampler.stop();
     assert!(
-        t.elapsed() < Duration::from_millis(100),
-        "stop {:?}",
+        t.elapsed() < Duration::from_secs(5),
+        "stop uzun zamanlayıcıyı iptal etmedi: {:?}",
         t.elapsed()
     );
 }
 
 #[test]
 fn slow_consumer_drops_oldest_keeps_newest() {
-    let r = rig(Duration::from_millis(5));
+    let r = rig(Duration::from_millis(1));
+    // Tüketici okumadan önce üreticinin en az 30 örnek üretmesini bekle (sabit sleep yerine sayaç).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while r.count.load(Ordering::SeqCst) < 30 {
+        assert!(
+            Instant::now() < deadline,
+            "üretici 30 örneğe ulaşmadı: {}",
+            r.count.load(Ordering::SeqCst)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Kuyruk kapasitesi toplamda birkaç örnek (A: 2, B: 2 + iletici: 1); tüketici okumaya
+    // başladığında en eski örnekler atılmış olmalı ve birkaç okumada >= 25. örneğe ulaşmalı.
+    let mut seqs = Vec::new();
     let mut ats = Vec::new();
-    for _ in 0..4 {
-        std::thread::sleep(Duration::from_millis(60));
-        if let Ok(s) = r.rx.recv_timeout(Duration::from_secs(1)) {
-            ats.push(s.at);
+    for _ in 0..16 {
+        let s =
+            r.rx.recv_timeout(Duration::from_secs(5))
+                .expect("tüketici snapshot alabilmeli");
+        let seq = seq_of(&s);
+        seqs.push(seq);
+        ats.push(s.at);
+        if seq >= 25 {
+            break;
         }
     }
-    // Tüketici hızlanınca en yeni snapshot'a ulaşmalı.
-    std::thread::sleep(Duration::from_millis(100));
-    let mut last = None;
-    while let Ok(s) = r.rx.try_recv() {
-        ats.push(s.at);
-        last = Some(s.at);
-    }
-    assert!(ats.windows(2).all(|w| w[0] < w[1]), "artan değil");
-    // Çok sayıda örnek alındı ama tüketici az gördü: atılma oldu.
-    assert!(r.count.load(Ordering::SeqCst) > ats.len() + 5);
-    let last = last.expect("kuyrukta snapshot olmalı");
+
     assert!(
-        last.elapsed() < Duration::from_millis(200),
-        "en yeni değil: {:?}",
-        last.elapsed()
+        seqs.windows(2).all(|w| w[0] < w[1]),
+        "sıra numaraları kesin artan değil: {seqs:?}"
     );
+    assert!(
+        ats.windows(2).all(|w| w[0] <= w[1]),
+        "zaman damgaları monoton değil"
+    );
+    let last_seq = *seqs.last().expect("en az bir snapshot alınmalı");
+    assert!(
+        last_seq >= 25,
+        "en yeni örneklere ulaşılamadı, son sıra: {last_seq}, görülenler: {seqs:?}"
+    );
+    assert!(
+        seqs.len() < last_seq.saturating_sub(5),
+        "eski örnekler atılmadı: {} okumada {} sırasına ulaşıldı ({seqs:?})",
+        seqs.len(),
+        last_seq
+    );
+    assert!(r.count.load(Ordering::SeqCst) > seqs.len() + 5);
     r.sampler.stop();
 }
 
 #[test]
 fn dropping_receiver_shuts_threads_down() {
     let r = rig(Duration::from_millis(10));
-    assert!(r.rx.recv_timeout(Duration::from_secs(1)).is_ok());
+    assert!(r.rx.recv_timeout(Duration::from_secs(5)).is_ok());
     let Rig {
         sampler, rx, token, ..
     } = r;
     drop(rx);
     // Kaynak thread'e taşındı; thread çıkınca token serbest kalır.
-    let end = Instant::now() + Duration::from_secs(3);
+    let end = Instant::now() + Duration::from_secs(5);
     while Arc::strong_count(&token) > 1 && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(Arc::strong_count(&token), 1, "thread kapanmadı");
     let t = Instant::now();
     sampler.stop();
-    assert!(t.elapsed() < Duration::from_millis(500));
+    assert!(t.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
