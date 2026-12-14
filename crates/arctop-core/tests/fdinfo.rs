@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use arctop_core::source::fdinfo::{FdinfoSource, RESCAN_EVERY};
+use arctop_core::source::fdinfo::FdinfoSource;
+#[cfg(unix)]
+use arctop_core::source::fdinfo::RESCAN_EVERY;
 use arctop_core::{Device, Driver, EngineClass, Metric, MetricSource, Snapshot, SysFs};
 
 fn fixtures() -> PathBuf {
@@ -172,7 +174,7 @@ fn probe_reports_four_fields() {
 }
 
 /// Bench ağacı: süreç başına 20 fd; 3'ü DRM (`renderD128`, `card1`), kalanı soket/pipe.
-/// `symlinks == true`: gerçek sembolik bağlar (gerçek /proc gibi `readlink` sistem çağrısı);
+/// `symlinks == true` (yalnız Unix): gerçek sembolik bağlar (gerçek /proc gibi `readlink`);
 /// aksi halde ADR-004 `<n>.name` dosyaları.
 fn write_tree(root: &Path, n: u32, busy: u64, symlinks: bool) {
     for pid in 1000..1000 + n {
@@ -189,15 +191,17 @@ fn write_tree(root: &Path, n: u32, busy: u64, symlinks: bool) {
                 _ if fd % 2 == 0 => format!("socket:[{}]", 1000 + fd),
                 _ => format!("pipe:[{}]", 2000 + fd),
             };
+            #[cfg(unix)]
             if symlinks {
                 let link = fddir.join(fd.to_string());
                 if !link.exists() && std::fs::symlink_metadata(&link).is_err() {
                     std::os::unix::fs::symlink(&target, &link).unwrap();
                 }
-            } else {
-                let base = target.rsplit('/').next().unwrap();
-                std::fs::write(fddir.join(format!("{fd}.name")), format!("{base}\n")).unwrap();
+                continue;
             }
+            let _ = symlinks;
+            let base = target.rsplit('/').next().unwrap();
+            std::fs::write(fddir.join(format!("{fd}.name")), format!("{base}\n")).unwrap();
         }
         // DRM fd'leri 3 (render) ve 4 (card, aynı istemci -> tek sayılır).
         let body = format!(
@@ -255,6 +259,7 @@ fn sample_500_procs_under_5ms() {
 }
 
 /// Aynısı, gerçek sembolik bağlarla (gerçek /proc'taki `readlink` yolu).
+#[cfg(unix)]
 #[test]
 #[ignore]
 fn sample_500_procs_symlinks_under_5ms() {
@@ -383,117 +388,150 @@ fn missing_memory_key_is_unavailable() {
 
 // ---- Önbellek doğruluk testleri (T-024) ----
 
-/// Geçici ağaçta tek süreç: `fd` dizininde bağlar, `fdinfo`'da içerik.
-struct Tree {
-    root: PathBuf,
-}
+#[cfg(unix)]
+mod cache_tests {
+    use super::*;
 
-impl Tree {
-    fn new(tag: &str) -> Self {
-        let root =
-            std::env::temp_dir().join(format!("arctop-fdcache-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("proc")).unwrap();
-        Tree { root }
+    /// Geçici ağaçta tek süreç: `fd` dizininde bağlar, `fdinfo`'da içerik.
+    struct Tree {
+        root: PathBuf,
     }
 
-    fn proc_dir(&self, pid: u32) -> PathBuf {
-        self.root.join(format!("proc/{pid}"))
-    }
+    impl Tree {
+        fn new(tag: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("arctop-fdcache-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("proc")).unwrap();
+            Tree { root }
+        }
 
-    /// Süreci oluşturur (yoksa); `comm` yazar.
-    fn add_pid(&self, pid: u32) {
-        std::fs::create_dir_all(self.proc_dir(pid).join("fd")).unwrap();
-        std::fs::create_dir_all(self.proc_dir(pid).join("fdinfo")).unwrap();
-        std::fs::write(self.proc_dir(pid).join("comm"), "t\n").unwrap();
-    }
+        fn proc_dir(&self, pid: u32) -> PathBuf {
+            self.root.join(format!("proc/{pid}"))
+        }
 
-    /// fd'yi `target`'a bağlar; `info` fdinfo içeriğidir (öncekini ezer).
-    fn set_fd(&self, pid: u32, fd: u32, target: &str, info: &str) {
-        let link = self.proc_dir(pid).join(format!("fd/{fd}"));
-        let _ = std::fs::remove_file(&link);
-        std::os::unix::fs::symlink(target, &link).unwrap();
-        std::fs::write(self.proc_dir(pid).join(format!("fdinfo/{fd}")), info).unwrap();
-    }
+        /// Süreci oluşturur (yoksa); `comm` yazar.
+        fn add_pid(&self, pid: u32) {
+            std::fs::create_dir_all(self.proc_dir(pid).join("fd")).unwrap();
+            std::fs::create_dir_all(self.proc_dir(pid).join("fdinfo")).unwrap();
+            std::fs::write(self.proc_dir(pid).join("comm"), "t\n").unwrap();
+        }
 
-    fn remove_pid(&self, pid: u32) {
-        std::fs::remove_dir_all(self.proc_dir(pid)).unwrap();
-    }
-}
+        /// `/proc/<pid>/stat` dosyasına verilen `starttime` ile sentetik satır yazar.
+        fn set_starttime(&self, pid: u32, starttime: u64) {
+            let stat = format!(
+                "{pid} (t) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 {starttime} 0 0\n"
+            );
+            std::fs::write(self.proc_dir(pid).join("stat"), stat).unwrap();
+        }
 
-impl Drop for Tree {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
+        /// fd'yi `target`'a bağlar; `info` fdinfo içeriğidir (öncekini ezer).
+        fn set_fd(&self, pid: u32, fd: u32, target: &str, info: &str) {
+            let link = self.proc_dir(pid).join(format!("fd/{fd}"));
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            std::fs::write(self.proc_dir(pid).join(format!("fdinfo/{fd}")), info).unwrap();
+        }
 
-fn drm_info(client: u64, kib: u64) -> String {
-    format!(
-        "drm-driver:\ti915\ndrm-client-id:\t{client}\ndrm-pdev:\t0000:00:02.0\n\
-         drm-resident-local0:\t{kib} KiB\ndrm-engine-render:\t5 ns\n"
-    )
-}
-
-fn step(src: &mut FdinfoSource, fs: &SysFs, t: Instant, k: u64) -> Snapshot {
-    let mut o = Snapshot::empty(t);
-    src.sample(fs, &dev("0000:00:02.0"), t + Duration::from_secs(k), &mut o);
-    o
-}
-
-#[test]
-fn cache_rescan_finds_old_pid_that_opens_drm_later() {
-    let tree = Tree::new("late");
-    tree.add_pid(4242);
-    tree.set_fd(4242, 3, "socket:[1]", "pos:\t0\n");
-    let fs = SysFs::with_root(&tree.root);
-    let (mut src, t) = (FdinfoSource::new(), Instant::now());
-    assert!(step(&mut src, &fs, t, 0).procs.is_empty());
-    // Süreç sonradan GPU açar.
-    tree.set_fd(4242, 7, "/dev/dri/renderD128", &drm_info(1, 64));
-    let mut seen_at = None;
-    for k in 1..=u64::from(RESCAN_EVERY) {
-        if !step(&mut src, &fs, t, k).procs.is_empty() {
-            seen_at = Some(k);
-            break;
+        fn remove_pid(&self, pid: u32) {
+            std::fs::remove_dir_all(self.proc_dir(pid)).unwrap();
         }
     }
-    let k = seen_at.expect("RESCAN_EVERY örnek içinde görünmeli");
-    assert!(k >= 1);
-}
 
-#[test]
-fn cache_fd_reuse_falls_back_to_full_scan_immediately() {
-    let tree = Tree::new("reuse");
-    tree.add_pid(4243);
-    tree.set_fd(4243, 3, "/dev/dri/renderD128", &drm_info(1, 64));
-    let fs = SysFs::with_root(&tree.root);
-    let (mut src, t) = (FdinfoSource::new(), Instant::now());
-    let o = step(&mut src, &fs, t, 0);
-    assert_eq!(o.vram_used, Metric::Value(64 << 10));
-    // fd 3 başka bir şeye yeniden kullanılır; DRM istemcisi yeni fd 9'da. Tam tarama
-    // zamanı gelmeden (hemen ertesi örnekte) görünmeli.
-    tree.set_fd(4243, 3, "socket:[2]", "pos:\t0\n");
-    tree.set_fd(4243, 9, "/dev/dri/card1", &drm_info(2, 128));
-    let o = step(&mut src, &fs, t, 1);
-    assert_eq!(o.vram_used, Metric::Value(128 << 10));
-    assert_eq!(o.procs.len(), 1);
-}
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
 
-#[test]
-fn cache_vanished_pid_is_forgotten() {
-    let tree = Tree::new("gone");
-    tree.add_pid(4244);
-    tree.set_fd(4244, 3, "socket:[1]", "pos:\t0\n");
-    let fs = SysFs::with_root(&tree.root);
-    let (mut src, t) = (FdinfoSource::new(), Instant::now());
-    assert!(step(&mut src, &fs, t, 0).procs.is_empty());
-    tree.remove_pid(4244);
-    assert!(step(&mut src, &fs, t, 1).procs.is_empty());
-    // Aynı PID, bu kez DRM'li, yeni süreç olarak geri gelir: önbellek temizlendiği için
-    // tam tarama beklemeden görünür.
-    tree.add_pid(4244);
-    tree.set_fd(4244, 3, "/dev/dri/renderD128", &drm_info(3, 32));
-    let o = step(&mut src, &fs, t, 2);
-    assert_eq!(o.procs.len(), 1);
-    assert_eq!(o.vram_used, Metric::Value(32 << 10));
+    fn drm_info(client: u64, kib: u64) -> String {
+        format!(
+            "drm-driver:\ti915\ndrm-client-id:\t{client}\ndrm-pdev:\t0000:00:02.0\n\
+             drm-resident-local0:\t{kib} KiB\ndrm-engine-render:\t5 ns\n"
+        )
+    }
+
+    fn step(src: &mut FdinfoSource, fs: &SysFs, t: Instant, k: u64) -> Snapshot {
+        let mut o = Snapshot::empty(t);
+        src.sample(fs, &dev("0000:00:02.0"), t + Duration::from_secs(k), &mut o);
+        o
+    }
+
+    #[test]
+    fn cache_rescan_finds_old_pid_that_opens_drm_later() {
+        let tree = Tree::new("late");
+        tree.add_pid(4242);
+        tree.set_fd(4242, 3, "socket:[1]", "pos:\t0\n");
+        let fs = SysFs::with_root(&tree.root);
+        let (mut src, t) = (FdinfoSource::new(), Instant::now());
+        assert!(step(&mut src, &fs, t, 0).procs.is_empty());
+        // Süreç sonradan GPU açar.
+        tree.set_fd(4242, 7, "/dev/dri/renderD128", &drm_info(1, 64));
+        let mut seen_at = None;
+        for k in 1..=u64::from(RESCAN_EVERY) {
+            if !step(&mut src, &fs, t, k).procs.is_empty() {
+                seen_at = Some(k);
+                break;
+            }
+        }
+        let k = seen_at.expect("RESCAN_EVERY örnek içinde görünmeli");
+        assert!(k >= 1);
+    }
+
+    #[test]
+    fn cache_fd_reuse_falls_back_to_full_scan_immediately() {
+        let tree = Tree::new("reuse");
+        tree.add_pid(4243);
+        tree.set_fd(4243, 3, "/dev/dri/renderD128", &drm_info(1, 64));
+        let fs = SysFs::with_root(&tree.root);
+        let (mut src, t) = (FdinfoSource::new(), Instant::now());
+        let o = step(&mut src, &fs, t, 0);
+        assert_eq!(o.vram_used, Metric::Value(64 << 10));
+        // fd 3 başka bir şeye yeniden kullanılır; DRM istemcisi yeni fd 9'da. Tam tarama
+        // zamanı gelmeden (hemen ertesi örnekte) görünmeli.
+        tree.set_fd(4243, 3, "socket:[2]", "pos:\t0\n");
+        tree.set_fd(4243, 9, "/dev/dri/card1", &drm_info(2, 128));
+        let o = step(&mut src, &fs, t, 1);
+        assert_eq!(o.vram_used, Metric::Value(128 << 10));
+        assert_eq!(o.procs.len(), 1);
+    }
+
+    #[test]
+    fn cache_vanished_pid_is_forgotten() {
+        let tree = Tree::new("gone");
+        tree.add_pid(4244);
+        tree.set_fd(4244, 3, "socket:[1]", "pos:\t0\n");
+        let fs = SysFs::with_root(&tree.root);
+        let (mut src, t) = (FdinfoSource::new(), Instant::now());
+        assert!(step(&mut src, &fs, t, 0).procs.is_empty());
+        tree.remove_pid(4244);
+        assert!(step(&mut src, &fs, t, 1).procs.is_empty());
+        // Aynı PID, bu kez DRM'li, yeni süreç olarak geri gelir: önbellek temizlendiği için
+        // tam tarama beklemeden görünür.
+        tree.add_pid(4244);
+        tree.set_fd(4244, 3, "/dev/dri/renderD128", &drm_info(3, 32));
+        let o = step(&mut src, &fs, t, 2);
+        assert_eq!(o.procs.len(), 1);
+        assert_eq!(o.vram_used, Metric::Value(32 << 10));
+    }
+
+    #[test]
+    fn cache_reused_pid_with_new_starttime_rescans_immediately() {
+        // PID 4243 (4243 % 5 == 3 -> next_full = 1 + 4 = 5) önce DRM'siz bir süreçtir.
+        // İki örnek arasında PID kaybolmadan yeniden kullanılıp yeni starttime ile DRM açar.
+        let tree = Tree::new("pidreuse");
+        tree.add_pid(4243);
+        tree.set_starttime(4243, 1000);
+        tree.set_fd(4243, 3, "socket:[1]", "pos:\t0\n");
+        let fs = SysFs::with_root(&tree.root);
+        let (mut src, t) = (FdinfoSource::new(), Instant::now());
+        assert!(step(&mut src, &fs, t, 0).procs.is_empty());
+
+        // Yeni süreç aynı PID'i devralır (starttime değişti) ve DRM açar.
+        tree.set_starttime(4243, 2000);
+        tree.set_fd(4243, 7, "/dev/dri/renderD128", &drm_info(11, 256));
+        let o = step(&mut src, &fs, t, 1);
+        assert_eq!(o.procs.len(), 1, "PID yeniden kullanımı hemen taranmalı");
+        assert_eq!(o.vram_used, Metric::Value(256 << 10));
+    }
 }
