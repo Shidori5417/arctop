@@ -33,4 +33,5 @@ fn help_lists_once_json_and_interval() {
     assert!(stdout.contains("--once"), "stdout: {stdout}");
     assert!(stdout.contains("--json"), "stdout: {stdout}");
     assert!(stdout.contains("--interval"), "stdout: {stdout}");
+    assert!(stdout.contains("--list-cards"), "stdout: {stdout}");
 }

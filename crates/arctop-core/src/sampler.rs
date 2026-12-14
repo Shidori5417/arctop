@@ -131,6 +131,46 @@ fn take_sample(
     snap
 }
 
+/// Örnekleyici zamanlama durumu (saf mantık; deterministik test edilebilir).
+#[derive(Debug, Clone, Copy)]
+struct Schedule {
+    interval: Duration,
+    last: Instant,
+    next: Instant,
+}
+
+impl Schedule {
+    fn new(now: Instant, interval: Duration) -> Self {
+        Self {
+            interval: interval.max(MIN_INTERVAL),
+            last: now,
+            next: now, // ilk örnek hemen
+        }
+    }
+
+    fn wait_duration(&self, now: Instant) -> Duration {
+        self.next.saturating_duration_since(now)
+    }
+
+    /// Örnekleme aralığını günceller. `last + interval` geçmişte kaldıysa bir sonraki
+    /// örnek hemen tetiklenir, ancak `next` en az `now` tutulur ki örnek sonrasında
+    /// `last = next; next = last + interval` geçmişte kalıp arka arkaya ikinci bir
+    /// patlama (burst) üretmesin.
+    fn set_interval(&mut self, d: Duration, now: Instant) {
+        self.interval = d.max(MIN_INTERVAL);
+        self.next = (self.last + self.interval).max(now);
+    }
+
+    /// Bir örnek alındıktan sonra bir sonraki tetik zamanını ilerletir.
+    fn on_tick(&mut self, now: Instant) {
+        self.last = self.next;
+        self.next = self.last + self.interval;
+        if now.saturating_duration_since(self.next) > self.interval {
+            self.next = now;
+        }
+    }
+}
+
 /// Örnekleyici thread gövdesi (S).
 fn run_sampler(
     fs: SysFs,
@@ -141,16 +181,13 @@ fn run_sampler(
     out: Sender<Snapshot>,
     out_rx: Receiver<Snapshot>,
 ) {
-    let mut interval = interval.max(MIN_INTERVAL);
-    let mut last = Instant::now();
-    let mut next = last; // ilk örnek hemen
+    let mut sched = Schedule::new(Instant::now(), interval);
     loop {
-        let wait = next.saturating_duration_since(Instant::now());
+        let wait = sched.wait_duration(Instant::now());
         select! {
             recv(ctl) -> msg => match msg {
                 Ok(Control::SetInterval(d)) => {
-                    interval = d.max(MIN_INTERVAL);
-                    next = last + interval;
+                    sched.set_interval(d, Instant::now());
                 }
                 Ok(Control::Stop) | Err(_) => return,
             },
@@ -159,12 +196,7 @@ fn run_sampler(
                 if !send_drop_oldest(&out, &out_rx, snap) {
                     return;
                 }
-                last = next;
-                next = last + interval;
-                let now = Instant::now();
-                if now.saturating_duration_since(next) > interval {
-                    next = now;
-                }
+                sched.on_tick(Instant::now());
             }
         }
     }
@@ -267,5 +299,56 @@ mod tests {
         assert_eq!(s.capabilities().len(), 1);
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
         s.stop();
+    }
+
+    #[test]
+    fn schedule_first_tick_is_immediate_then_drift_free() {
+        let t0 = Instant::now();
+        let mut sched = Schedule::new(t0, Duration::from_millis(100));
+        assert_eq!(sched.wait_duration(t0), Duration::ZERO);
+
+        sched.on_tick(t0 + Duration::from_millis(10));
+        assert_eq!(
+            sched.wait_duration(t0 + Duration::from_millis(10)),
+            Duration::from_millis(90)
+        );
+    }
+
+    #[test]
+    fn schedule_set_interval_shorter_triggers_once_without_burst() {
+        let t0 = Instant::now();
+        let mut sched = Schedule::new(t0, Duration::from_secs(5));
+        sched.on_tick(t0);
+
+        // 4 saniye sonra aralık 250 ms'ye indirilir: hemen bir örnek alınmalı,
+        // ardından bir sonraki örnek 250 ms sonraya planlanmalı (çift patlama olmamalı).
+        let t1 = t0 + Duration::from_secs(4);
+        sched.set_interval(Duration::from_millis(250), t1);
+        assert_eq!(sched.wait_duration(t1), Duration::ZERO);
+
+        sched.on_tick(t1);
+        assert_eq!(sched.wait_duration(t1), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn schedule_set_interval_longer_defers_next_tick() {
+        let t0 = Instant::now();
+        let mut sched = Schedule::new(t0, Duration::from_millis(250));
+        sched.on_tick(t0);
+
+        let t1 = t0 + Duration::from_millis(100);
+        sched.set_interval(Duration::from_secs(1), t1);
+        assert_eq!(sched.wait_duration(t1), Duration::from_millis(900));
+    }
+
+    #[test]
+    fn schedule_catchup_pulls_far_behind_next_to_now() {
+        let t0 = Instant::now();
+        let mut sched = Schedule::new(t0, Duration::from_millis(100));
+        sched.on_tick(t0 + Duration::from_millis(350));
+        assert_eq!(
+            sched.wait_duration(t0 + Duration::from_millis(350)),
+            Duration::ZERO
+        );
     }
 }

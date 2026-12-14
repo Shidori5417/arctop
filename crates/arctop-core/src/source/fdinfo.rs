@@ -40,9 +40,10 @@
 //! - Kaybolan süreçler önbellekten çıkar; aynı PID'nin yeniden belirmesi yeni süreç sayılır.
 //!
 //! Sonuçlar: GPU'yu sonradan açan eski bir süreç en geç `RESCAN_EVERY` örnek sonra görünür.
-//! PID yeniden kullanımı `/proc/N/stat` starttime ile doğrulanmaz; bir PID iki örnek arasında
-//! yeniden kullanılırsa (kaybolma görülmediyse) eski önbellek en fazla `RESCAN_EVERY` örnek
-//! geçerli kalır. İlk tam taramalar PID'ye göre kaydırılır (yük tek örnekte yığılmaz).
+//! PID yeniden kullanımı `/proc/<pid>/stat` içindeki `starttime` (22. alan) ile doğrulanır;
+//! `stat` mevcutsa ve başlangıç zamanı değiştiyse önbellek hemen geçersiz kılınıp tam tarama
+//! yapılır (`stat` dosyası olmayan fixture'larda bu kontrol atlanır). İlk tam taramalar
+//! PID'ye göre kaydırılır (yük tek örnekte yığılmaz).
 //!
 //! # xe motor adları
 //! xe fdinfo'sunda motor anahtarları sınıf adı değil örnek adıdır
@@ -301,6 +302,25 @@ struct PidCache {
     next_full: u64,
     /// Süreci son gören örnek numarası (kaybolanları temizlemek için).
     seen: u64,
+    /// `/proc/<pid>/stat` içindeki başlangıç zamanı (`starttime`, 22. alan).
+    /// PID yeniden kullanımını anında yakalamak için saklanır (`stat` yoksa `None`).
+    starttime: Option<u64>,
+}
+
+/// `/proc/<pid>/stat` içeriğinden `starttime` (22. alan, 1 tabanlı) değerini ayrıştırır.
+///
+/// `comm` alanı boşluk ve parantez içerebileceğinden son `)` karakterinden sonraki
+/// alanlar sayılır: `state` 3. alandır, dolayısıyla `starttime` indeks 19'dur (`22 - 3`).
+fn parse_stat_starttime(text: &str) -> Option<u64> {
+    let (_, rest) = text.rsplit_once(')')?;
+    rest.split_ascii_whitespace().nth(19)?.parse().ok()
+}
+
+/// `/proc/<pid>/stat` dosyasından sürecin başlangıç zamanını okur; dosya yoksa veya
+/// okunamazsa `None` döner.
+fn read_starttime(fs: &SysFs, pid: u32) -> Option<u64> {
+    let text = fs.read_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_stat_starttime(&text)
 }
 
 /// fdinfo kaynağı: motor doluluğu, süreçler, VRAM kullanımı.
@@ -501,16 +521,23 @@ impl MetricSource for FdinfoSource {
             else {
                 continue;
             };
-            // Önbellek: tam tarama zamanı gelmediyse bilinen yolları oku. Yeni süreç ya da
-            // bilinen fd bozulduysa aşağıda tam taramaya düşülür.
+            let starttime = read_starttime(fs, pid);
+            // Önbellek: tam tarama zamanı gelmediyse ve PID aynı sürece aitse bilinen yolları oku.
+            // Yeni süreç, farklı starttime (PID yeniden kullanımı) ya da bozulan fd → tam tarama.
             let cache = self.pids.entry(pid).or_insert_with(|| PidCache {
                 // Yeni süreç: hemen tam tarama; sonraki tam tarama PID'ye göre kaydırılır.
                 next_full: 0,
+                starttime,
                 ..PidCache::default()
             });
             let first = cache.seen == 0 && cache.next_full == 0;
+            let pid_reused = !first && cache.starttime != starttime;
+            if pid_reused {
+                cache.paths.clear();
+                cache.starttime = starttime;
+            }
             cache.seen = tick;
-            if tick < cache.next_full {
+            if !pid_reused && tick < cache.next_full {
                 if cache.paths.is_empty() {
                     continue;
                 }
@@ -535,6 +562,7 @@ impl MetricSource for FdinfoSource {
                 if found {
                     c.paths.append(&mut kept);
                 }
+                c.starttime = starttime;
                 let wait = if first {
                     1 + u64::from(pid % RESCAN_EVERY)
                 } else {
@@ -779,5 +807,14 @@ mod tests {
         let pids = s.cached_pids();
         assert!(!pids.contains(&400));
         assert!(pids.contains(&600));
+    }
+
+    #[test]
+    fn parse_stat_starttime_handles_spaces_and_parentheses_in_comm() {
+        // Alan 1: pid, 2: (comm), 3: state (idx 0) ... 22: starttime (idx 19).
+        let line = "4242 (Web (Content) #1) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654321 20 21";
+        assert_eq!(parse_stat_starttime(line), Some(987654321));
+        assert_eq!(parse_stat_starttime("4242 (short) S 1 2"), None);
+        assert_eq!(parse_stat_starttime("bozuk"), None);
     }
 }

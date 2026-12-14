@@ -26,6 +26,9 @@ pub struct Cli {
     /// eski biçimli bir dosyaya eski biçimde eklenir, tanınmayan dosya reddedilir)
     #[arg(long, value_name = "DOSYA", conflicts_with = "once")]
     pub record: Option<PathBuf>,
+    /// Bulunan Intel GPU kartlarını listele ve çık
+    #[arg(long, conflicts_with_all = ["once", "json", "record", "card"])]
+    pub list_cards: bool,
 }
 
 #[cfg(test)]
@@ -87,5 +90,15 @@ mod tests {
         assert_eq!(c.interval, 500);
         assert!(!c.once);
         assert!(!c.json);
+        assert!(!c.list_cards);
+    }
+
+    #[test]
+    fn list_cards_parsed_and_conflicts_with_other_modes() {
+        let c = Cli::try_parse_from(["arctop", "--list-cards"]).unwrap();
+        assert!(c.list_cards);
+        assert!(Cli::try_parse_from(["arctop", "--list-cards", "--once"]).is_err());
+        assert!(Cli::try_parse_from(["arctop", "--list-cards", "--card", "0"]).is_err());
+        assert!(Cli::try_parse_from(["arctop", "--list-cards", "--record", "a.csv"]).is_err());
     }
 }
